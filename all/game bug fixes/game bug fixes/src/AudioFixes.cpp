@@ -1,5 +1,37 @@
 #include "PluginRng.h"
 
+namespace MainMenuAudio
+{
+static bool active = false;
+static int __stdcall Run(HiHook *h, _Dlg_ *dlg)
+{
+    const bool previous = active;
+    active = true;
+    const int result = CALL_1(int, __thiscall, h->GetDefaultFunc(), dlg);
+    active = previous;
+    return result;
+}
+static int __stdcall StartMissingMusic(LoHook *, HookContext *c)
+{
+    if (!active)
+        return EXEC_DEFAULT;
+    // SetMusicVolume reached its positive-volume/no-stream branch with +A8
+    // and +90 locked. Its native fallback only knows combat/adventure music.
+    // Use the same theme as Dlg_MainMenu_Run, through ERA's normal MP3 path.
+    CALL_4(void, __thiscall, 0x0059AFB0, o_SoundMgr, reinterpret_cast<char *>(0x00660E08), 0, 0);
+    c->return_address = 0x005998BA; // Native unlocks and return.
+    return NO_EXEC_DEFAULT;
+}
+static void Install(PatcherInstance *pi)
+{
+    const unsigned char noStream[] = {0xA1, 0x20, 0x94, 0x69, 0x00};
+    if (memcmp(reinterpret_cast<void *>(0x005998E2), noStream, sizeof(noStream)))
+        return;
+    pi->WriteHiHook(0x004FBD70, SPLICE_, EXTENDED_, THISCALL_, Run);
+    pi->WriteLoHook(0x005998E2, StartMissingMusic);
+}
+} // namespace MainMenuAudio
+
 // Battle audio: preserve music fades outside combat by default.
 // Set GBFE_PRESERVE_NON_COMBAT_MUSIC_FADES to 0 for immediate transitions everywhere.
 namespace BattleAudio
@@ -647,6 +679,7 @@ static void InstallBattleTransitions()
 static void Install(PatcherInstance *pi)
 {
     // Existing sound fixes are independent of the worker compatibility check.
+    MainMenuAudio::Install(pi);
     pi->WriteHiHook(0x004626CF, CALL_, EXTENDED_, FASTCALL_, FanfareRandom);
     pi->WriteHiHook(0x00462C3A, CALL_, EXTENDED_, FASTCALL_, MusicRandom);
     pi->WriteHiHook(0x005998F8, CALL_, EXTENDED_, FASTCALL_, MusicRandom);
