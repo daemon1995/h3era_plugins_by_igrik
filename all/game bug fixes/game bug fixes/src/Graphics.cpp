@@ -113,6 +113,53 @@ int __cdecl CreaturePortraitText_sprintf(HiHook *h, char *buffer, const char *fo
     }
     return Era::FormatQuantity(creaturesNum, buffer, 32, 5, 3);
 }
+_LHF_(CreaturePortraitText_HeroStatus)
+{
+    const int creaturesNum = c->ecx;
+    if (creaturesNum < 10000)
+    {
+        return EXEC_DEFAULT;
+    }
+
+    char text[32];
+    Era::FormatQuantity(creaturesNum, text, sizeof(text), 5, 3);
+    // The final string at [ebp-0x30] is already initialized, with unwind state 0x0A.
+    reinterpret_cast<_H3Str_ *>(c->ebp - 0x30)->Set(text);
+    // Skip division, temporary string construction, assignment and destruction.
+    c->return_address = 0x451D19;
+    return NO_EXEC_DEFAULT;
+}
+
+int CreaturePortraitText_ostream(HookContext *c, const int creaturesNum, const int stream, const int returnAddress)
+{
+    if (creaturesNum < 10000)
+    {
+        return EXEC_DEFAULT;
+    }
+
+    char text[32];
+    Era::FormatQuantity(creaturesNum, text, sizeof(text), 5, 3);
+    // Write into the live game ostrstream; operator<<(const char*) copies the text.
+    c->eax = CALL_2(int, __cdecl, 0x454120, stream, text);
+    // Skip count / 1000 and the old "k", but retain ends, freeze and destruction.
+    c->return_address = returnAddress;
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(CreaturePortraitText_TownStatus)
+{
+    return CreaturePortraitText_ostream(c, IntAt(c->eax + c->ecx), c->ebp - 0xD0, 0x45267A);
+}
+
+_LHF_(CreaturePortraitText_HeroPreview)
+{
+    return CreaturePortraitText_ostream(c, c->ebx, c->ebp - 0xB8, 0x52F6ED);
+}
+
+_LHF_(CreaturePortraitText_GarrisonPreview)
+{
+    return CreaturePortraitText_ostream(c, c->edi, c->ebp - 0xB4, 0x53100B);
+}
 
 // @ JackSlater
 // исправление индекса слота в диалоге продажи артефактов
@@ -710,7 +757,6 @@ void Graphics(PatcherInstance *_PI)
     // Исправление описания текста морали для Ангелов (© Hawaiing)
     _PI->WriteCodePatch(0x760A4F, "%n", 5); // 5 nops
 
-
     _PI->WriteByte(0x4A8BBE + 1, 2);
 
     // ПКМ в диалоге существа (работает на удачу и мораль)
@@ -748,6 +794,15 @@ void Graphics(PatcherInstance *_PI)
     // битва
     _PI->WriteHiHook(0x046D966, CALL_, EXTENDED_, CDECL_, CreaturePortraitText_sprintf); // предпросмотр юнита в битве
     _PI->WriteHiHook(0x043E482, CALL_, EXTENDED_, CDECL_, CreaturePortraitText_sprintf); // ярлык с количеством юнитов
+
+    // окно состояния для героя
+    _PI->WriteLoHook(0x451C45, CreaturePortraitText_HeroStatus);
+
+    // окно состояния для города: после Town::GetGuardArmy в 0x452614
+    _PI->WriteLoHook(0x45261C, CreaturePortraitText_TownStatus);
+    // ПКМ по герою и гарнизону: заменяем вставку числа и "k" в ostrstream
+    _PI->WriteLoHook(0x52F6AC, CreaturePortraitText_HeroPreview);
+    _PI->WriteLoHook(0x530FCA, CreaturePortraitText_GarrisonPreview);
 
     // Окно обзора королевства
     // расширяем поле текста для отображения количества существ для юнитов в гарнизоне
