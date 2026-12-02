@@ -317,8 +317,27 @@ int __stdcall New_Dlg_ExpaMon_Proc(_CustomDlg_* dlg, _EventMsg_* msg)
     return r;
 }
 
+// Synchronous Win32 API for the currently selected creature-info stack.
+// cdecl, int rightClick: 0 = interactive dialog, 1 = show until RMB release.
+// Keep the export name independent of compiler name decoration.
+#pragma comment(linker, "/EXPORT:ShowCreatureExperienceDialogV1=_ShowCreatureExperienceDialogV1")
+static bool creatureExperienceRightClick = false;
+
+extern "C" int __cdecl ShowCreatureExperienceDialogV1(int rightClick)
+{
+    const bool previous = creatureExperienceRightClick;
+    creatureExperienceRightClick = rightClick != 0;
+    const int result = CALL_0(int, __cdecl, 0x7645BB);
+    creatureExperienceRightClick = previous;
+    return result;
+}
+
 int __cdecl Y_NewDlg_CreatureExpo(HiHook* hook, _CreatureExpo_* crexpo)
 {
+    // Consume before running a dialog: nested/ordinary callers use their own mode.
+    const bool rightClick = creatureExperienceRightClick;
+    creatureExperienceRightClick = false;
+
     // количество существующих и видимых строк
     int linesCount = 0;
     int linesCountShowed = 0;
@@ -360,25 +379,30 @@ int __cdecl Y_NewDlg_CreatureExpo(HiHook* hook, _CreatureExpo_* crexpo)
     mouse->SetMouseCursor(0, 0);
     mouse->MouseON(0);
 
-    // Рамка кнопки OK
-    dlg->AddItem(_DlgStaticPcx8_::Create(x-83, y-71, 0, box64x30Pcx));
 
-    // Добавляем кнопку OK (id = 30725)
-    _DlgButton_* bttnOK;
-    bttnOK = b_DlgButton_Create(x-82, y-70, 64, 30, DIID_OK, iOkayDef, 0, 1, 1, 0, 2);
-    bttnOK->SetHotKey(HK_ESC);
-    bttnOK->SetHotKey(HK_ENTER);
-    dlg->AddItem(bttnOK);
+    if (!rightClick)
+    {
+        // Рамка кнопки OK
+        dlg->AddItem(_DlgStaticPcx8_::Create(x - 83, y - 71, 0, box64x30Pcx));
 
-    // Добавляем кнопку просмотра улучшенного (id = 1)
-    if (crexpo->ShowSpecButton){
-        dlg->AddItem(_DlgStaticPcx8_::Create(x-153, y-71, 0, box64x30Pcx));
-        _DlgButton_* bttnUpg;
-        bttnUpg = b_DlgButton_Create(x-152, y-70, 64, 30, 1, "DlgExpUp.def", 0, 1, 0, 0, 0);
-        bttnUpg->SetHotKey(HK_U);
-        // bttnUpg->SetHotKey(HK_SPACE); // disabled by daemon_n; space is for "ok"
-        dlg->AddItem(bttnUpg);
+        // Добавляем кнопку OK (id = 30725)
+        _DlgButton_* bttnOK;
+        bttnOK = b_DlgButton_Create(x - 82, y - 70, 64, 30, DIID_OK, iOkayDef, 0, 1, 1, 0, 2);
+        bttnOK->SetHotKey(HK_ESC);
+        bttnOK->SetHotKey(HK_ENTER);
+        dlg->AddItem(bttnOK);
+
+        // Добавляем кнопку просмотра улучшенного (id = 1)
+        if (crexpo->ShowSpecButton) {
+            dlg->AddItem(_DlgStaticPcx8_::Create(x - 153, y - 71, 0, box64x30Pcx));
+            _DlgButton_* bttnUpg;
+            bttnUpg = b_DlgButton_Create(x - 152, y - 70, 64, 30, 1, "DlgExpUp.def", 0, 1, 0, 0, 0);
+            bttnUpg->SetHotKey(HK_U);
+            // bttnUpg->SetHotKey(HK_SPACE); // disabled by daemon_n; space is for "ok"
+            dlg->AddItem(bttnUpg);
+        }
     }
+
 
     // Подсказка (id = 2)
     dlg->AddItem(_DlgStaticText_::Create(8, y-26, x-34, smallfontHight+2, o_NullString, n_SmallFont, 1, 2, ALIGN_H_CENTER | ALIGN_V_CENTER, 0));
@@ -474,7 +498,10 @@ int __cdecl Y_NewDlg_CreatureExpo(HiHook* hook, _CreatureExpo_* crexpo)
         }
     }
 
-    dlg->Run();
+    if (rightClick)
+        dlg->RMC_Show();
+    else
+        dlg->Run();
     dlg->Destroy(TRUE);
 
     return 0;
