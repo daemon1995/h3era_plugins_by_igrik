@@ -1885,7 +1885,7 @@ NOALIGN struct _BattleMgr_ : _Struct_
   _int32_ currentStackIndex;      // +78524 (current_stack_ix)
   _int32_ currentActiveSide;      // +78528 (current_side)
   _int32_ autoCombatOn;           // +78532
-  _BattleStack_* activeStack;     // +78536
+  _BattleStack_* currentDrawnStack; // +78536 (0x132C8), visual cache; use GetCurrentStack()
   _BattleStack_* highlightedStack; // +78540
   _int32_ lastHexIndex;           // +78544
   _int32_ lastMoveToIndex;        // +78548
@@ -2277,10 +2277,10 @@ NOALIGN struct _BattleMgr_ : _Struct_
    return CALL_1(int, __thiscall, 0x469330, this);
  }
  
- // my
+ // Requires initialized combat logic; the constructor alone leaves the index at -1.
  inline _BattleStack_* GetCurrentStack()
  {
-  return &(stack[currentActiveSide][currentStackIndex]);
+  return &stack[currentStackSide][currentStackIndex];
  }
 
  inline _BattleStack_* GetCreatureAtXY(int x, int y)
