@@ -681,6 +681,8 @@ static void Install(PatcherInstance *pi)
     // Existing sound fixes are independent of the worker compatibility check.
     MainMenuAudio::Install(pi);
     pi->WriteHiHook(0x004626CF, CALL_, EXTENDED_, FASTCALL_, FanfareRandom);
+    pi->WriteHiHook(0x004C6C10, CALL_, EXTENDED_, FASTCALL_, MusicRandom); // AI turn theme
+    pi->WriteHiHook(0x004C6C50, CALL_, EXTENDED_, FASTCALL_, MusicRandom); // AI turn theme restart
     pi->WriteHiHook(0x00462C3A, CALL_, EXTENDED_, FASTCALL_, MusicRandom);
     pi->WriteHiHook(0x005998F8, CALL_, EXTENDED_, FASTCALL_, MusicRandom);
     pi->WriteLoHook(0x043D8DE, js_BattleStack_InitAssets_BeforeInitShootingSound);

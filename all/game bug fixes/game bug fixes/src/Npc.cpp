@@ -77,8 +77,8 @@ _int_ __stdcall get_AIValue_Hook(HiHook *hook, int army)
 
     if (value < 0 || value >= (INT_MAX - 500))
     {
-        int random = Randint(550, 600);
-        value = INT_MAX - random;
+        // A valuation query can also come from the UI; do not consume gameplay RNG.
+        value = INT_MAX - 600;
     }
 
     return value;

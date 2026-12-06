@@ -241,8 +241,110 @@ void __stdcall Town_GiveSpellsToHeroes(HiHook *h, _Town_ *town, _Hero_ *hero)
 /////////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// Run the native SpellChosen reflection block from CastSpell, after the engine
+// has resolved the school level. The probe keeps SpellChosen's own SEH frame,
+// IndexVector and target checks, but never enters its target-selection UI.
+struct MagicMirrorProbe
+{
+    _BattleMgr_ *manager;
+    int level;
+    int frame;
+};
+static thread_local MagicMirrorProbe *magicMirrorProbe = nullptr;
+
+static bool IsMagicMirrorProbe(const HookContext *c)
+{
+    return magicMirrorProbe && magicMirrorProbe->frame == c->ebp;
+}
+
+_LHF_(MagicMirror_EnterProbe)
+{
+    if (!magicMirrorProbe || magicMirrorProbe->frame ||
+        magicMirrorProbe->manager != reinterpret_cast<_BattleMgr_ *>(c->esi))
+        return EXEC_DEFAULT;
+    // 0x59EF80 is after the complete prologue, including saved EDI and SEH.
+    magicMirrorProbe->frame = c->ebp;
+    c->ebx = IntAt(c->ebp + 0x08); // spell ID normally loaded at 0x59EF9F
+    c->edx = magicMirrorProbe->level;
+    c->return_address = 0x59F12F; // native IsSingleTarget(spell, effective level)
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(MagicMirror_SkipTargetDialog)
+{
+    if (!IsMagicMirrorProbe(c)) return EXEC_DEFAULT;
+    c->return_address = 0x59F18A; // selected target is already supplied by CastSpell
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(MagicMirror_DeferManualCalculation)
+{
+    if (IsMagicMirrorProbe(c)) return EXEC_DEFAULT;
+    // Manual selection must not spend RNG before the common execution path.
+    c->return_address = 0x59F96C;
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(MagicMirror_LeaveProbe)
+{
+    if (!IsMagicMirrorProbe(c)) return EXEC_DEFAULT;
+    c->return_address = 0x59F97B; // native epilogue, without changing the cursor
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(MagicMirror_EmptyTargets)
+{
+    if (c->eax >= 0) return EXEC_DEFAULT;
+    // IndexVector is exhausted. Keep ActionParam2 == -1; free its buffer through
+    // the native cleanup instead of evaluating stack[-1]. Disarm the SEH cleanup
+    // exactly as the normal native path does at 0x59F26C.
+    IntAt(c->ebp - 0x04) = -1;
+    c->return_address = 0x59F290;
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(MagicMirror_OnCast)
+{
+    auto *manager = reinterpret_cast<_BattleMgr_ *>(c->ebx);
+    const int casterKind = IntAt(c->ebp + 0x10);
+    // Preserve explicit second positions (teleport/sacrifice/prepared reflection)
+    // and automatic casts that are not the current creature's spell action.
+    if (magicMirrorProbe || IntAt(c->ebp + 0x14) != -1 ||
+        manager->currentActiveSide < 0 || manager->currentActiveSide > 1 ||
+        (casterKind != 0 && (casterKind != 1 || manager->action != _BattleMgr_::BA_MONSTER_SPELL)))
+        return EXEC_DEFAULT;
+
+    const int savedTarget = manager->actionTarget;
+    const int savedSecondTarget = manager->actionParam2;
+    MagicMirrorProbe probe = {manager, c->esi, 0}; // resolved native school level
+    int reflectedHex = -1;
+    magicMirrorProbe = &probe;
+    manager->actionTarget = IntAt(c->ebp + 0x0C);
+    manager->actionParam2 = -1;
+    __try
+    {
+        CALL_3(void, __thiscall, 0x59EF60, manager, IntAt(c->ebp + 0x08), 0);
+        reflectedHex = manager->actionParam2;
+    }
+    __finally
+    {
+        manager->actionTarget = savedTarget;
+        manager->actionParam2 = savedSecondTarget;
+        magicMirrorProbe = nullptr;
+    }
+    IntAt(c->ebp + 0x14) = reflectedHex;
+    return EXEC_DEFAULT;
+}
+
 void Spells(PatcherInstance* _PI)
 {
+    _PI->WriteLoHook(0x59EF80, MagicMirror_EnterProbe);
+    _PI->WriteLoHook(0x59F13E, MagicMirror_SkipTargetDialog);
+    _PI->WriteLoHook(0x59F18A, MagicMirror_DeferManualCalculation);
+    _PI->WriteLoHook(0x59F225, MagicMirror_EmptyTargets);
+    _PI->WriteLoHook(0x59F96C, MagicMirror_LeaveProbe);
+    _PI->WriteLoHook(0x5A01E5, MagicMirror_OnCast);
+
     // добавление флага "Заклинание с уроном"
 	o_Spells[SPL_LAND_MINE].flags |= 0x200;
 	o_Spells[SPL_FIRE_WALL].flags |= 0x200;

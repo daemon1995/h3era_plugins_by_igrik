@@ -161,15 +161,14 @@ _LHF_(Y_FixBattle_StackStepBack)
     const int flags = stack->creature.flags;
     c->eax = 5;
 
-    if ((flags & (BCF_2HEX_WIDE | BCF_CANT_MOVE)) != BCF_2HEX_WIDE ||
-        targetHex != stack->hex_ix || stack->active_spell_duration[SPL_BIND] || stack->GetSpeed() <= 0)
+    if ((flags & (BCF_2HEX_WIDE | BCF_CANT_MOVE)) != BCF_2HEX_WIDE || targetHex != stack->hex_ix ||
+        stack->active_spell_duration[SPL_BIND] || stack->GetSpeed() <= 0)
         return NO_EXEC_DEFAULT;
 
     // The native move needs one more free cell opposite the current rear hex.
     const int backHex = targetHex + (stack->orientation ? -1 : 1);
     const int column = backHex % 17;
-    if (backHex >= 0 && backHex < 187 && column > 0 && column < 16 &&
-        !o_BattleMgr->IsGexNotFree(backHex))
+    if (backHex >= 0 && backHex < 187 && column > 0 && column < 16 && !o_BattleMgr->IsGexNotFree(backHex))
         c->eax = (flags & BCF_CAN_FLY) ? 2 : 1;
 
     return NO_EXEC_DEFAULT;
@@ -408,7 +407,7 @@ _LHF_(BattleStack_AtGettingResurrectionResistance)
     // если кастует стек
     if (IntAt(c->ebp + 0x1C))
     {
-        if (const auto activeStack = o_BattleMgr->activeStack)
+        if (const auto activeStack = o_BattleMgr->GetCurrentStack())
         {
             // если кастует Пожиратель Душ
             if (activeStack->creature_id == CID_SOUL_EATER_A || activeStack->creature_id == CID_SOUL_EATER_D)
@@ -511,8 +510,8 @@ _LHF_(js_BattleMgr_CastSpell_BeforeSwitchCase)
     if (IntAt(c->ebp + 0x10) == 1 && o_Spell[IntAt(c->ebp + 0x8)].type == -1)
     {
         // set active hero from function return
-        *reinterpret_cast<_Hero_ **>(c->ebp - 0x14) =
-            CALL_1(_Hero_ *, __thiscall, 0x04423B0, o_BattleMgr->GetCurrentStack());
+        if (auto *stack = o_BattleMgr->GetCurrentStack())
+            *reinterpret_cast<_Hero_ **>(c->ebp - 0x14) = CALL_1(_Hero_ *, __thiscall, 0x04423B0, stack);
     }
     return EXEC_DEFAULT;
 }
@@ -621,22 +620,56 @@ _LHF_(LoHook_00441AFF)
     return NO_EXEC_DEFAULT;
 }
 
-static thread_local PluginRNG g_pluginAIRng;
-
-static void __stdcall BattleMgr_SetRandomSeed(HiHook *h, unsigned int seed)
+_LHF_(CombatRng_DefaultSeed)
 {
-    // исправляем значение настройки опции "каст заклинаний в автобитве", которая иногда может быть не равна 0 или 1,
-    // что ломает логику проверки в игре
-    IntAt(0x06987E8) = Clamp(0, IntAt(0x06987E8), 1);
-
-    CALL_1(void, __thiscall, h->GetDefaultFunc(), seed);
-    CombatVisualRng().srand(seed);
-    g_pluginAIRng.srand(seed);
-
-    // g_pluginAIQucikRng.srand(seed);
-    // g_pluginDebugRng.srand(seed);
+    // AdvMgr::StartBattle calls Random here only when its seed argument is -1.
+    c->eax = CombatDefaultSeed(DwordAt(c->ebp + 8)); // packed battle position
+    return NO_EXEC_DEFAULT;
 }
-static int __stdcall BattleMgrProc_AnimationRandom(HiHook *h, const int low, const int high)
+
+static thread_local PluginRNG g_pluginAIRng;
+static thread_local uint32_t g_combatSeed;
+
+static void __stdcall BattleMgr_SetRandomSeed(HiHook *h, unsigned int obstacleSeed)
+{
+    // PrepareBattlefield reaches this CALL on every attempt, including replay.
+    // Read its fresh battle seed; ERA keeps the coordinate seed for obstacles.
+    IntAt(0x06987E8) = Clamp(0, IntAt(0x06987E8), 1);
+    CALL_1(void, __thiscall, h->GetDefaultFunc(), obstacleSeed);
+    g_combatSeed = DwordAt(0x66D840);              // Battle_RandSeed, set before this CALL.
+    CALL_1(void, __cdecl, 0x61841F, g_combatSeed); // ERA srand; keep 0x67FBE4 unchanged.
+    CombatVisualRng().srand(g_combatSeed);
+    g_pluginAIRng.srand(g_combatSeed);
+}
+static uint32_t BattleMgr_AISeed(const _BattleMgr_ *mgr, uint32_t purpose)
+{
+    return CombatAiSeed(g_combatSeed, mgr->round, mgr->currentActiveSide,
+                        mgr->currentStackSide * 21 + mgr->currentStackIndex, mgr->waitPhase, purpose);
+}
+static void __stdcall BattleMgr_AIAction(HiHook *h, _BattleMgr_ *mgr)
+{
+    PluginRngScope scope(g_pluginAIRng, BattleMgr_AISeed(mgr, 0xA4190B27u));
+    CALL_1(void, __thiscall, h->GetDefaultFunc(), mgr);
+}
+static char __stdcall BattleMgr_AutoSpell(HiHook *h, _BattleMgr_ *mgr)
+{
+    // Native quick combat ignores the human's autocast option. Match visible
+    // autocombat; actual AI-owned armies still cast normally.
+    const int side = mgr->currentActiveSide;
+    if (side >= 0 && side < 2 && mgr->isHuman[side] && mgr->IsHiddenBattle() && !IntAt(0x6987E8))
+    {
+        mgr->action = _BattleMgr_::BA_CANCEL;
+        return 0;
+    }
+    PluginRngScope scope(g_pluginAIRng, BattleMgr_AISeed(mgr, 0x71D3E5A9u));
+    return CALL_1(char, __thiscall, h->GetDefaultFunc(), mgr);
+}
+static char __stdcall BattleMgr_AICatapult(HiHook *h, _BattleMgr_ *mgr)
+{
+    PluginRngScope scope(g_pluginAIRng, BattleMgr_AISeed(mgr, 0xC25973E1u));
+    return CALL_1(char, __thiscall, h->GetDefaultFunc(), mgr);
+}
+static int __stdcall BattleMgrProc_AnimationRandom(HiHook *, const int low, const int high)
 {
     return CombatVisualRng().range(low, high);
 }
@@ -644,26 +677,10 @@ static unsigned int __cdecl BattleMgrProc_AnimationPureRandom()
 {
     return CombatVisualRng().next();
 }
-static int __stdcall BattleMgrProc_AIRandom(HiHook *h, const int low, const int high)
+static int __stdcall BattleMgrProc_AIRandom(HiHook *, const int low, const int high)
 {
     return g_pluginAIRng.range(low, high);
 }
-_ERH_(OnSetupBattleField)
-{
-
-    static int comatCounter = 0;
-    std::string message = "Battle " + std::to_string(comatCounter++) + " started";
-    Era::WriteLog("GBFE", "New Combat Begins", message.c_str());
-}
-
-// static int __stdcall DEBUG_Random(HiHook *h, const int low, const int high)
-//{
-//     return g_pluginDebugRng.range(low, high);
-// }
-//  static int __stdcall BattleMgrProc_AIQuickRandom(HiHook *h, const int low, const int high)
-//{
-//      return g_pluginAIQucikRng.range(low, high);
-//  }
 
 // исправление активной стороны при контратаке
 char __stdcall HiHook_00441b5d(HiHook *h, _BattleStack_ *attacker, _BattleStack_ *target, int direction)
@@ -731,9 +748,9 @@ struct AttackContextScope
     _BattleStack_ *previousAbilityTarget;
 
     AttackContextScope(_BattleStack_ *attacker, Patch *resetPatch)
-        : patch(resetPatch), previousPatchState(patch && patch->IsApplied()),
-          previousAttacker(combatActionAttacker), previousSorceressTarget(afterSorceressAbilityTarget),
-          previousHellSteedTarget(afterHellSteedAbilityTarget), previousAbilityTarget(afterAnyAttackAbilityTarget)
+        : patch(resetPatch), previousPatchState(patch && patch->IsApplied()), previousAttacker(combatActionAttacker),
+          previousSorceressTarget(afterSorceressAbilityTarget), previousHellSteedTarget(afterHellSteedAbilityTarget),
+          previousAbilityTarget(afterAnyAttackAbilityTarget)
     {
         if (patch)
         {
@@ -994,7 +1011,7 @@ void __stdcall OnAfterAttackDrawActionPlay(HiHook *h, _BattleMgr_ *mgr, const in
 
 _LHF_(AdvManager_KeyPress)
 {
-    CALL_2(void, __thiscall, 0x47F0F0, o_AdvMgr, 1);// H3AdventureManager::StopCursor
+    CALL_2(void, __thiscall, 0x47F0F0, o_AdvMgr, 1); // H3AdventureManager::StopCursor
     return EXEC_DEFAULT;
 }
 // ##############################################################################################################################
@@ -1130,6 +1147,7 @@ void GameLogic(PatcherInstance *_PI)
     // © daemon_n
     // фикс RNG: отвязываем генерацию случайных чисел от проигрывания анимации в битве
 
+    _PI->WriteLoHook(0x4AD22D, CombatRng_DefaultSeed);
     _PI->WriteHiHook(0x0463606, CALL_, EXTENDED_, THISCALL_, BattleMgr_SetRandomSeed);
 
     DWORD lowHighDrawAnimationRandomFunctionAddresses[] = {
@@ -1166,31 +1184,14 @@ void GameLogic(PatcherInstance *_PI)
     {
         _PI->WriteHiHook(addr, CALL_, DIRECT_, CDECL_, BattleMgrProc_AnimationPureRandom);
     }
-    // DWORD lowHighAIQuickRandomFunctionAddresses[] = {0x0042723C, 0x00427260}; // AI_Calc_FastBattle_Finishing
-    // for (DWORD addr : lowHighAIQuickRandomFunctionAddresses)
-    //{
-    //     _PI->WriteHiHook(addr, CALL_, EXTENDED_, FASTCALL_, BattleMgrProc_AIQuickRandom);
-    // }
-    // Random AI tie-break and the AI-only extra bad-morale roll.
-    // Luck rolls and the primary morale rolls stay on the game RNG.
-    DWORD lowHighAIRandomFunctionAddresses[] = {0x00421C82, 0x004647D0};
-    for (DWORD addr : lowHighAIRandomFunctionAddresses)
-    {
+    // Decision-only draws. Morale (including 0x4647D0), luck, damage,
+    // resistance and actual spell effects remain on ERA's gameplay RNG.
+    const DWORD aiRandomCalls[] = {0x41E73C, 0x41F17B, 0x420F18, 0x421C82, 0x43C6B0, 0x4736D0};
+    for (DWORD addr : aiRandomCalls)
         _PI->WriteHiHook(addr, CALL_, EXTENDED_, FASTCALL_, BattleMgrProc_AIRandom);
-    }
-
-    // Era::RegisterHandler(OnSetupBattleField, "OnSetupBattleField");
-
-    // DWORD lowHighDebugRandomFunctionAddresses[] = {/*0x00443024*/,
-    //                                                /* 0x00442FE9,*/ /* 0x004645B3, 0x004647A7, 0x04647D0,*/
-    //                                                                 /* 0x00443F00, 0x00443F29, 0x00420F18,*/
-    //                                                /*0x005A2100*/};
-    // for (DWORD addr : lowHighDebugRandomFunctionAddresses)
-    //{
-    //     // _PI->WriteHiHook(addr, CALL_, EXTENDED_, FASTCALL_, DEBUG_Random);
-    // }
-    // © daemon_n
-
+    _PI->WriteHiHook(0x477810, SPLICE_, EXTENDED_, THISCALL_, BattleMgr_AIAction);
+    _PI->WriteHiHook(0x422F20, SPLICE_, EXTENDED_, THISCALL_, BattleMgr_AutoSpell);
+    _PI->WriteHiHook(0x473530, SPLICE_, EXTENDED_, THISCALL_, BattleMgr_AICatapult);
 
     if (!TIPHON)
     {
@@ -1306,11 +1307,7 @@ void GameLogic(PatcherInstance *_PI)
     // _PI->WriteJmp(0x43FE10, 0x43FAD9); // lich shooting IMPLEMENT LATER W/ LoHook- It has some referes to the
     // replaceable address;
 
-
-
     _PI->WriteCodePatch(0x408ff7, "%n", 9);
 
     _PI->WriteLoHook(0x408ff2, AdvManager_KeyPress);
-
-
 }
