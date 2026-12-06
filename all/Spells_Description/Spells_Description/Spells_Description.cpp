@@ -52,6 +52,8 @@ void FormatHint(char* output,
         output[0] = 0;
 }
 
+namespace spell_description_ids
+{
 enum SPELL_TYPE
 {
     BUFF      = 0,
@@ -84,6 +86,9 @@ enum STRING_ID
     BATTLE_PIT_LORD    = 15,
     BATTLE_ARCHANGEL   = 16
 };
+}
+using spell_description_ids::SPELL_TYPE;
+using spell_description_ids::STRING_ID;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////// вспомогательные функции ///////////////////////////////////////
@@ -217,7 +222,7 @@ int BattleStack_Get_Killed_From_Damage(_BattleStack_* stack, int damage, int par
 
                 // если стек мертвый, его lost_hp не обнулены
                 // поэтому будет считаться неправильно. А мы обнуляем.
-                if (stack->creature.flags & BCF_DIE)
+                if (stack->creature.flags & BCF_DEAD)
                     lost_hp = 0;
 
                 int resurect_hp = damage - lost_hp -1;
@@ -239,6 +244,7 @@ int BattleStack_Get_Killed_From_Damage(_BattleStack_* stack, int damage, int par
 // получение силы заклинания монстра WoG
 int GetWoGCreatureSpellPower(_BattleStack_* stack)
 {
+    if (!stack) return 0;
     int result = 0;
     if (stack->creature_id == CID_FAERIE_DRAGON)
     {
@@ -281,7 +287,7 @@ _bool8_ SetModifiedHintToBuffer(_BattleMgr_* bm,
     int damage = 0;
 
     // если стек НЕ мертв
-    if (!(stack->creature.flags & BCF_DIE))
+    if (!(stack->creature.flags & BCF_DEAD))
     {
         if (spellId != SPL_SACRIFICE &&
             !stack->CanUseSpell(spellId, casterSide, 1, 0))
