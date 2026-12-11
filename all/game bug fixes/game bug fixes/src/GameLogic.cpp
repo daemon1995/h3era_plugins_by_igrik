@@ -1014,6 +1014,17 @@ _LHF_(AdvManager_KeyPress)
     CALL_2(void, __thiscall, 0x47F0F0, o_AdvMgr, 1); // H3AdventureManager::StopCursor
     return EXEC_DEFAULT;
 }
+
+// сокрытие отрисовки телпортации ИИ, если выбрана настройка "не показывать передвижения противника"
+_LHF_(AdvManager_HeroTeleport)
+{
+    // draw action arg / not human / hide AI move setting
+    if (ByteAt(c->ebp +0x18) && !o_ActivePlayer->isHuman && IntAt(0x6987E0))
+    {
+        ByteAt(c->ebp + 0x18) = false;
+    }
+    return EXEC_DEFAULT;
+}
 // ##############################################################################################################################
 // ##############################################################################################################################
 // ##############################################################################################################################
@@ -1310,4 +1321,7 @@ void GameLogic(PatcherInstance *_PI)
     _PI->WriteCodePatch(0x408ff7, "%n", 9);
 
     _PI->WriteLoHook(0x408ff2, AdvManager_KeyPress);
+
+	// сокрытие отрисовки телпортации ИИ, если выбрана настройка "не показывать передвижения противника"
+    _PI->WriteLoHook(0x41DAB6, AdvManager_HeroTeleport);
 }
