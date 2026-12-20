@@ -908,6 +908,7 @@ inline _bool_ b_MsgBoxC(char* text, int style, int x, int y)
 
 NOALIGN struct _DlgStdBackground_
 {
+ // Player colors 0..7 add a frame; any other value (including -1) creates only the background.
  static _DlgStaticPcx16_* Create(int x, int y, int width, int height, int id, _bool_ have_bottombar, int player_id /*color*/);
  static inline _DlgStaticPcx16_* Create(_Dlg_* dlg, int id, _bool_ have_bottombar, int player_id /*color*/)
   {return Create(0, 0, dlg->width, dlg->height, id, have_bottombar, player_id);}

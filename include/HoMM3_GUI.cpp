@@ -236,22 +236,6 @@ _DlgStaticPcx16_* _DlgStdBackground_::Create(int x, int y, int w, int h, int id,
  if (pcx16 == NULL)return NULL;
  _Pcx8_* pcx8_fl = o_LoadPcx8("DiBoxBck.PCX");
  if (pcx8_fl == NULL) return NULL;
- _Def_* def_fr = o_LoadDef("dialgbox.def");
- if (def_fr == NULL) return NULL;
-
- _Palette16_ pal16;
- MemCopy(&pal16, def_fr->palette16, sizeof(_Palette16_));
- pal16.Colorize(player_id);
-
- int fi_ld = 2;
- int fi_rd = 3;
- int fi_d = 7;
- if (have_bottombar)
- {
-  fi_ld = 8;
-  fi_rd = 9;
-  fi_d = 10;
- }
 
  int x_, y_;
 
@@ -270,6 +254,30 @@ _DlgStaticPcx16_* _DlgStdBackground_::Create(int x, int y, int w, int h, int id,
             break;
         y_ += pcx8_fl->height;
     }
+
+ if (player_id >= 0 && player_id < 8)
+ {
+ _Def_* def_fr = o_LoadDef("dialgbox.def");
+ if (def_fr == NULL)
+ {
+  pcx8_fl->DerefOrDestruct();
+  pcx16->DerefOrDestruct();
+  return NULL;
+ }
+
+ _Palette16_ pal16;
+ MemCopy(&pal16, def_fr->palette16, sizeof(_Palette16_));
+ pal16.Colorize(player_id);
+
+ int fi_ld = 2;
+ int fi_rd = 3;
+ int fi_d = 7;
+ if (have_bottombar)
+ {
+  fi_ld = 8;
+  fi_rd = 9;
+  fi_d = 10;
+ }
 
     x_ = pcx16->width - 2 * def_fr->width;
     while (x_ > 0)
@@ -291,6 +299,7 @@ _DlgStaticPcx16_* _DlgStdBackground_::Create(int x, int y, int w, int h, int id,
  def_fr->groups[0]->frames[fi_rd]->DrawInterfaceToPcx16(pcx16, pcx16->width - def_fr->width,pcx16->height - def_fr->height, &pal16);//rd
 
  def_fr->DerefOrDestruct();
+ }
  pcx8_fl->DerefOrDestruct();
 
  _DlgStaticPcx16_* item = _DlgStaticPcx16_::Create(x, y, w, h, id, NULL, DIF_PCX);
