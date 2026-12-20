@@ -1324,4 +1324,8 @@ void GameLogic(PatcherInstance *_PI)
 
 	// сокрытие отрисовки телпортации ИИ, если выбрана настройка "не показывать передвижения противника"
     _PI->WriteLoHook(0x41DAB6, AdvManager_HeroTeleport);
+
+    // исправление wog бага в генерации месяца
+    _PI->WriteWord(0x715550, 0x2875);
+
 }
