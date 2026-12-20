@@ -45,9 +45,7 @@ int my_TimeClick_MsgBox;
 int my_TimeAnimate_MsgBox;
 static char *validExtensions[] = {".pcx", ".def", ".pcx16"};
 
-// Adventure-map info-panel extension.  Type 9 is intentionally kept here,
-// together with the existing native-dialog helpers, so the panel lifetime is
-// handled by the same game code as the stock resource panel.
+// Type 11 uses the stock adventure panel lifetime, or a separate town panel.
 std::string GetStringFromInt(const int vAddress, const BOOL isExtraFile);
 
 enum eAssetType : int
@@ -149,7 +147,22 @@ struct AdventureInfoDefPanelData
     RECT position;
     _ptr_ createdPanel = 0;
 
-} adventureInfoDefPanel;
+} adventureInfoDefPanel, townInfoDefPanel;
+
+static _Dlg_ *townInfoPanelParent = nullptr;
+static unsigned townInfoPanelGeneration = 0;
+static int townInfoPanelSwitchDepth = 0;
+static _ptr_ townInfoPanelToRemove = 0;
+static void TownInfoPanel_Show(_TownMgr_ *townMgr);
+
+// Keep the native 0x34-byte panel layout intact for its constructor/destructor.
+struct AnimatedInfoPanel
+{
+    BYTE nativePanel[0x34];
+    _DlgStaticDef_ *animatedDefs[2];
+    DWORD lastAnimationTime;
+};
+static _ptr_ infoPanelVTable[2];
 
 static bool TryReadString(const char *ptr, char *buffer, size_t maxLength)
 {
@@ -361,7 +374,7 @@ DllExport BOOL __stdcall ShowPreparedDlg(char *text, int type, int x, int y, int
     auto &dlg8ItemInfos = dlg8Manager.dlg8InfoBuffer.dlg8ItemInfos;
     int count = 0;
 
-    type = Clamp(1, type, 10);
+    type = Clamp(1, type, 11);
 
     for (size_t i = 0; i < Dlg8ItemInfo::MAX_SIZE; i++)
     {
@@ -381,7 +394,7 @@ DllExport BOOL __stdcall ShowPreparedDlg(char *text, int type, int x, int y, int
     dlg8Manager.bufferInUse = TRUE;
     dlg8Manager.nextDlg8ItemsInfos = dlg8ItemInfos;
 
-    if (count > 3)
+    if (count > 3 && type != EBottomViewType::CUSTOM_MSG_BOX)
     {
         Era::TComplexDialogOpts patchedTimeToShow{timeToShow, type};
         CALL_5(void, __fastcall, 0x4F7D20, text, &items, x, y, patchedTimeToShow.value);
@@ -542,10 +555,21 @@ void __stdcall Y_New_MsgBox_Call(HiHook *h, const char *Mes, int MType, int PosX
 
     if (MType == EBottomViewType::CUSTOM_MSG_BOX)
     {
-        auto &data = adventureInfoDefPanel;
+        auto *townMgr = o_TownMgr;
+        auto *mgr = reinterpret_cast<_AdvMgrSave_ *>(o_AdvMgr);
+        const bool inTown = townMgr && townMgr->mgr.isActive && townMgr->dlg && o_WndMgr->dlg_last == townMgr->dlg;
+        const bool inAdventure = !inTown && mgr && mgr->mgr.isActive && mgr->dlg && o_WndMgr->dlg_last == mgr->dlg;
+        if (!inTown && !inAdventure)
+        {
+            dlg8Manager.ClearNextDlgPreparation();
+            dlg8Manager.ClearTextBuffer();
+            dlg8Manager.ClearPicturesBuffer();
+            return;
+        }
+
+        auto &data = inTown ? townInfoDefPanel : adventureInfoDefPanel;
         int timeToShow = 5000; // default timer value
-        if (Mes)
-            data.text.Set(Mes);
+        data.text.Set(Mes ? Mes : o_NullString);
         if (Type3 > 0)
             timeToShow = Type3;
         if (Time2Show > 0)
@@ -561,7 +585,13 @@ void __stdcall Y_New_MsgBox_Call(HiHook *h, const char *Mes, int MType, int PosX
                 data.itemCount++;
         }
 
-        _AdvMgrSave_ *mgr = reinterpret_cast<_AdvMgrSave_ *>(o_AdvMgr);
+        if (inTown)
+        {
+            data.timeToShow = timeToShow;
+            TownInfoPanel_Show(townMgr);
+            return;
+        }
+
         mgr->infoPanelToCreate.type = EBottomViewType::CUSTOM_MSG_BOX;
         mgr->infoPanelToCreate.endTime = o_GetTime() + timeToShow;
 
@@ -1099,12 +1129,49 @@ static void FitItemIntoRect(_Dlg8Item_ &dlg8Item, const RECT &rect)
         return;
 
     dlg8Item.spritePos.x = rect.left + (rectWidth - dlg8Item.spriteWidth) / 2;
-    if (dlg8Item.spriteHeight < 70)
-    {
-        dlg8Item.spritePos.y = rect.top + (rectHeight - dlg8Item.spriteHeight) / 2;
-    }
+    dlg8Item.spritePos.y = rect.top + (rectHeight - dlg8Item.spriteHeight) / 2;
 }
-static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoDefPanelData &panelData)
+
+static BOOL __fastcall InfoPanel_Update(AnimatedInfoPanel *panel, int)
+{
+    auto *parent = *reinterpret_cast<_Dlg_ **>(panel->nativePanel + 0x24);
+    if (o_WndMgr->dlg_last != parent)
+        return FALSE;
+    const bool activeTown = o_TownMgr && o_TownMgr->mgr.isActive && o_TownMgr->dlg == parent;
+    const bool activeAdventure = o_AdvMgr && o_AdvMgr->mgr.isActive && o_AdvMgr->dlg == parent;
+    if (!activeTown && !activeAdventure)
+        return FALSE;
+
+    const DWORD now = o_GetTime();
+    if (now - panel->lastAnimationTime < 100)
+        return FALSE;
+    panel->lastAnimationTime = now;
+    BOOL changed = FALSE;
+    for (auto *item : panel->animatedDefs)
+    {
+        if (!item || !item->def || !item->def->groups_count || !item->def->groups || !item->def->groups[0])
+            continue;
+        const int framesCount = item->def->groups[0]->frames_count;
+        if (framesCount < 2)
+            continue;
+        item->SetFrame((item->def_frame_index + 1) % framesCount);
+        changed = TRUE;
+    }
+    if (changed)
+        CALL_4(void, __thiscall, 0x5AA800, panel, 1, -65535, 65535);
+    return changed;
+}
+static void InfoPanel_AddItem(_ptr_ panel, _DlgItem_ *item)
+{
+    if (!item)
+        return;
+    // DlgPanel_AddItem only attaches the widget. The panel destructor also needs its owning vector.
+    CALL_4(void, __thiscall, 0x5FE2D0, panel + 0x14, IntAt(panel + 0x1C), 1, &item);
+    CALL_3(void, __thiscall, 0x5AA7B0, panel, item, -1);
+}
+
+static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoDefPanelData &panelData,
+                                      bool inTown = false)
 {
 
     const int itemsCount = panelData.itemCount;
@@ -1121,12 +1188,15 @@ static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoD
     const int panelHeight = rect.bottom;
 
     CALL_6(void, __thiscall, 0x5AA780, panel, rect.left, rect.top, panelWidth, panelHeight, parent);
-    *reinterpret_cast<_ptr_ *>(panel) = 0x63BB1C; // set "resource pickup" vtable
+    *reinterpret_cast<_ptr_ *>(panel) = reinterpret_cast<_ptr_>(infoPanelVTable);
+    auto *animatedPanel = reinterpret_cast<AnimatedInfoPanel *>(panel);
+    animatedPanel->animatedDefs[0] = animatedPanel->animatedDefs[1] = nullptr;
+    animatedPanel->lastAnimationTime = o_GetTime();
 
-    auto *background =
-        b_DlgStaticPcx8_Create(0, 0, panelWidth, panelHeight, 2000, const_cast<char *>("AdStatOt.pcx"), 2048);
-    if (background)
-        CALL_3(void, __thiscall, 0x5AA7B0, panel, background, -1);
+    _DlgItem_ *background =
+        inTown ? static_cast<_DlgItem_ *>(_DlgStdBackground_::Create(0, 0, panelWidth, panelHeight, 2000, FALSE, -1))
+               : b_DlgStaticPcx8_Create(0, 0, panelWidth, panelHeight, 2000, const_cast<char *>("AdStatOt.pcx"), 2048);
+    InfoPanel_AddItem(panel, background);
 
     constexpr int itemsGap = 10;
     constexpr int doubleGap = itemsGap << 1;
@@ -1135,30 +1205,15 @@ static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoD
     // init items positions and sizes
     auto font = itemsCount > 0 ? o_Smalfont_Fnt : o_Tiny_Fnt;
 
-    int baseY = itemsGap;
-
-    int textHeight = 0;
-    if (hasText)
-    {
-        const int linesCount = font->GetLinesCountInText(panelData.text.c_str, maxTextWidth);
-        textHeight = itemsCount ? Clamp(0, linesCount * font->height, maxTextHeight) : maxTextHeight;
-        baseY += textHeight + itemsGap + 8;
-    }
-    int highestPos = 0;
+    RECT itemRects[2] = {{itemsGap, 0, panelWidth - itemsGap, 0},
+                         {(panelWidth + itemsGap) / 2, 0, panelWidth - itemsGap, 0}};
+    if (itemsCount == 2)
+        itemRects[0].right = (panelWidth - itemsGap) / 2;
+    int maxSpriteHeight = 0;
+    int maxCaptionHeight = 0;
     if (itemsCount > 0)
     {
-        RECT itemsRecs[2];
-
-        if (itemsCount == 1)
-        {
-            itemsRecs[0] = {4, baseY, panelWidth - 8, panelHeight - 4};
-        }
-        else
-        {
-            itemsRecs[0] = {0, baseY, 92, panelHeight - 4};
-            itemsRecs[1] = {(panelWidth >> 1) + 2, baseY, panelWidth - 2, panelHeight - 4};
-        }
-
+        const BOOL savedAnimation = dlg8Manager.dlg8InfoBuffer.hasAnimation;
         dlg8Manager.ClearNextDlgPreparation();
         dlg8Manager.nextDlg8ItemsInfos = panelData.dlg8ItemInfos;
         for (int i = 0; i < itemsCount; ++i)
@@ -1168,34 +1223,56 @@ static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoD
             if (!dlg8ItemInfo.assetIsValid && dlg8ItemInfo.itemInfo.defType > MAXIMUM_DEFAULT_PIC_TYPE)
                 continue;
             auto &dlg8Item = dlg8Items[i];
-            dlg8Item.spritePos = {itemsRecs[i].left, itemsRecs[i].top};
-            //  dlg8Item.textPos = {itemsRecs[i].left, itemsRecs[i].top};
+            dlg8Item.spritePos = {0, 0};
             auto &textStored = dlg8Manager.dlg8InfoBuffer.dlg8ItemTextInfos[i].textBelow;
             if (!textStored.Empty() && panelData.storedText[i].Empty())
                 panelData.storedText[i].Set(textStored.c_str);
 
             CALL_3(void, __thiscall, 0x4F5540, &dlg8Item, dlg8ItemInfo.itemInfo.defType,
                    dlg8ItemInfo.itemInfo.defFrame);
-            FitItemIntoRect(dlg8Item, itemsRecs[i]);
-            if (dlg8Item.spriteHeight + dlg8Item.spritePos.y > highestPos)
-                highestPos = dlg8Item.spriteHeight + dlg8Item.spritePos.y;
+            const int cellWidth = itemRects[i].right - itemRects[i].left;
+            if (!dlg8Item.textBelow.Empty())
+            {
+                dlg8Item.textWidth = min(cellWidth, max(dlg8Item.spriteWidth, dlg8Item.textWidth));
+                dlg8Item.textHeight = o_Smalfont_Fnt->GetLinesCountInText(
+                    dlg8Item.textBelow.c_str, dlg8Item.textWidth) * o_Smalfont_Fnt->height;
+            }
+            maxSpriteHeight = max(maxSpriteHeight, dlg8Item.spriteHeight);
+            maxCaptionHeight = max(maxCaptionHeight, dlg8Item.textHeight);
         }
 
+        dlg8Manager.dlg8InfoBuffer.hasAnimation = savedAnimation;
         dlg8Manager.ClearNextDlgPreparation();
         dlg8Manager.ClearTextBuffer();
         dlg8Manager.ClearPicturesBuffer();
     }
 
+    // Reserve the entire picture/caption row before assigning space to the main text.
+    const int rowHeight = maxSpriteHeight + (maxCaptionHeight ? 2 + maxCaptionHeight : 0);
+    const int textBudget = max(0, maxTextHeight - rowHeight - (hasText && itemsCount ? itemsGap : 0));
+    int textHeight = 0;
+    if (hasText)
+    {
+        int neededHeight = font->GetLinesCountInText(panelData.text.c_str, maxTextWidth) * font->height;
+        if (itemsCount && neededHeight > textBudget)
+        {
+            font = o_Tiny_Fnt;
+            neededHeight = font->GetLinesCountInText(panelData.text.c_str, maxTextWidth) * font->height;
+        }
+        textHeight = itemsCount ? min(neededHeight, textBudget) : maxTextHeight;
+    }
+    const int assetsTop = itemsGap + textHeight + (textHeight && itemsCount ? itemsGap : 0);
+    const int rowTop = assetsTop + max(0, (panelHeight - itemsGap - assetsTop - rowHeight) / 2);
+    const int captionY = rowTop + maxSpriteHeight + 2;
+
     if (textHeight)
     {
         auto *textItem = b_DlgStaticText_Create(itemsGap, itemsGap, panelWidth - doubleGap, textHeight,
                                                 panelData.text.c_str, font->name, 4, 2100, 5, 0, 8);
-        if (textItem)
-            CALL_3(void, __thiscall, 0x5AA7B0, panel, textItem, -1);
+        InfoPanel_AddItem(panel, textItem);
     }
 
-    int availableForAssetsHeight = panelHeight - textHeight - doubleGap;
-    if (itemsCount <= 0 || availableForAssetsHeight <= 0)
+    if (itemsCount <= 0)
         return panel;
 
     for (size_t i = 0; i < itemsCount; i++)
@@ -1205,6 +1282,9 @@ static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoD
         if (!dlg8ItemInfo.assetIsValid && dlg8ItemInfo.itemInfo.defType > MAXIMUM_DEFAULT_PIC_TYPE)
             continue;
         _Dlg8Item_ &dlg8Item = dlg8Items[i];
+        itemRects[i].top = rowTop;
+        itemRects[i].bottom = rowTop + maxSpriteHeight;
+        FitItemIntoRect(dlg8Item, itemRects[i]);
         _DlgItem_ *item = nullptr;
         int itemId = 2103 + i;
 
@@ -1230,29 +1310,23 @@ static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoD
         case eAssetType::ASSET_TYPE_DEF_ANIMATED:
             item = b_DlgStaticDef_Create(itemX, itemY, itemWidth, itemHeight, itemId, dlg8Item.spriteName.c_str,
                                          dlg8Item.spriteFrameIndex, 0, 0, 0, 16);
+            if (assetType == ASSET_TYPE_DEF_ANIMATED)
+                animatedPanel->animatedDefs[i] = static_cast<_DlgStaticDef_ *>(item);
             break;
         default:
             break;
         }
 
-        if (item)
-            CALL_3(void, __thiscall, 0x5AA7B0, panel, item, -1);
+        InfoPanel_AddItem(panel, item);
 
         if (dlg8Item.textHeight > 0 && dlg8Item.textBelow.c_str)
         {
             itemId = 2105 + i;
-            int textX = itemX;
-            int textW = dlg8Item.spriteWidth;
-            if (dlg8Item.textWidth > dlg8Item.spriteWidth)
-            {
-                int diff = dlg8Item.textWidth - dlg8Item.spriteWidth;
-                textX = dlg8Item.spritePos.x - (diff >> 1);
-                textW = dlg8Item.textWidth;
-            }
-            item = b_DlgStaticText_Create(textX, highestPos - 2, textW, dlg8Item.textHeight, dlg8Item.textBelow.c_str,
+            const int textW = dlg8Item.textWidth;
+            const int textX = itemRects[i].left + (itemRects[i].right - itemRects[i].left - textW) / 2;
+            item = b_DlgStaticText_Create(textX, captionY, textW, dlg8Item.textHeight, dlg8Item.textBelow.c_str,
                                           o_Smalfont_Fnt->name, 1, itemId, 5, 0, 8);
-            if (item)
-                CALL_3(void, __thiscall, 0x5AA7B0, panel, item, -1);
+            InfoPanel_AddItem(panel, item);
         }
     }
 
@@ -1261,8 +1335,15 @@ static _ptr_ AdventureInfoPanel_Build(_ptr_ panel, _Dlg_ *parent, AdventureInfoD
 
 static bool AdventureInfoPanel_Draw(_AdvMgrSave_ *advMgr, BOOL rebuildPanel)
 {
-    if (!rebuildPanel && advMgr->currentInfoPanelToDraw == EBottomViewType::CUSTOM_MSG_BOX)
+    if (!advMgr || !advMgr->mgr.isActive || !advMgr->dlg || o_WndMgr->dlg_last != advMgr->dlg)
         return FALSE;
+
+    if (!rebuildPanel && advMgr->currentInfoPanelToDraw == EBottomViewType::CUSTOM_MSG_BOX)
+    {
+        // Like the new-day panel, an existing panel must receive its virtual Update on every tick.
+        CALL_2(void, __thiscall, 0x402B90, advMgr->dlg, 0);
+        return FALSE;
+    }
 
     auto &panelData = adventureInfoDefPanel;
 
@@ -1285,7 +1366,7 @@ static bool AdventureInfoPanel_Draw(_AdvMgrSave_ *advMgr, BOOL rebuildPanel)
 
     advMgr->currentInfoPanelToDraw = EBottomViewType::CUSTOM_MSG_BOX;
 
-    _ptr_ panel = o_New(0x34);
+    _ptr_ panel = o_New(sizeof(AnimatedInfoPanel));
     if (panel)
         AdventureInfoPanel_Build(panel, dlg, panelData);
 
@@ -1294,6 +1375,139 @@ static bool AdventureInfoPanel_Draw(_AdvMgrSave_ *advMgr, BOOL rebuildPanel)
     // attach panel
     CALL_2(void, __thiscall, 0x402C10, dlg, panel);
     return TRUE;
+}
+
+static void TownInfoPanel_Clear()
+{
+    auto &data = townInfoDefPanel;
+    if (data.createdPanel)
+    {
+        const _ptr_ panel = data.createdPanel;
+        data.createdPanel = 0;
+        if (townInfoPanelToRemove == panel)
+            townInfoPanelToRemove = 0;
+        // Resource-panel deleting destructor detaches and deletes all owned widgets.
+        CALL_2(void, __thiscall, *reinterpret_cast<_ptr_ *>(*reinterpret_cast<_ptr_ *>(panel)), panel, 1);
+    }
+    townInfoPanelParent = nullptr;
+}
+
+static void TownInfoPanel_Show(_TownMgr_ *townMgr)
+{
+    TownInfoPanel_Clear();
+    ++townInfoPanelGeneration;
+    auto &data = townInfoDefPanel;
+    for (auto &text : data.storedText)
+        text.Destruct(1);
+
+    auto *dlg = townMgr->dlg;
+    // Absolute position of the lower town menu, converted to parent-dialog coordinates.
+    data.position = {(o_HD_X - 800) / 2 + 8 - static_cast<int>(dlg->x),
+                     (o_HD_Y - 600) / 2 + 600 - 218 - static_cast<int>(dlg->y), 225, 171};
+    if (const _ptr_ panel = o_New(sizeof(AnimatedInfoPanel)))
+    {
+        AdventureInfoPanel_Build(panel, dlg, data, true);
+        townInfoPanelParent = dlg;
+        data.timeToShow += o_GetTime();
+        CALL_4(void, __thiscall, 0x5AA800, panel, 1, -65535, 65535);
+    }
+    // Also consume prepared arguments when no pictures were supplied or allocation failed.
+    dlg8Manager.ClearNextDlgPreparation();
+    dlg8Manager.ClearTextBuffer();
+    dlg8Manager.ClearPicturesBuffer();
+}
+
+static void TownInfoPanel_RedrawLowerPanel(_TownMgr_ *townMgr)
+{
+    // Rebuild the current town's dwelling portraits/text instead of restoring an old screenshot.
+    CALL_1(void, __thiscall, 0x5C6AD0, townMgr);
+    townMgr->dlg->Redraw(FALSE);
+    // The native town panorama occupies the upper 374 pixels of the 800x600 town window.
+    o_WndMgr->RedrawScreenRect((o_HD_X - 800) / 2, (o_HD_Y - 600) / 2 + 374, 800, 600 - 374);
+}
+
+static void __stdcall TownInfoPanel_OnInfoUpdated(HiHook *hook, _TownMgr_ *townMgr)
+{
+    CALL_1(void, __thiscall, hook->GetDefaultFunc(), townMgr);
+    // The new town's portraits and text are ready; the caller will now draw the whole dialog.
+    if (townInfoPanelSwitchDepth && townInfoPanelToRemove &&
+        townInfoPanelToRemove == townInfoDefPanel.createdPanel && townInfoPanelParent == townMgr->dlg)
+        TownInfoPanel_Clear();
+}
+
+static int __stdcall TownInfoPanel_Proc(HiHook *hook, _TownMgr_ *townMgr, _EventMsg_ *msg)
+{
+    auto &data = townInfoDefPanel;
+    auto *parent = townMgr->dlg;
+    const bool activeTown = townMgr->mgr.isActive && o_WndMgr->dlg_last == parent;
+    const bool leftButtonDown = activeTown && msg->type == MT_MOUSEBUTTON && msg->subtype == MST_LBUTTONDOWN;
+    const unsigned generation = townInfoPanelGeneration;
+    bool dismissAfterCommand = false;
+    if (data.createdPanel && townInfoPanelParent == parent &&
+        (static_cast<int>(o_GetTime() - data.timeToShow) >= 0 || leftButtonDown))
+    {
+        // Keep the overlay attached during any intermediate redraws of the old town.
+        // IDs 155..157 select towns on button-down; expiry can coincide with a keyboard switch too.
+        dismissAfterCommand = !leftButtonDown || (msg->item_id >= 155 && msg->item_id <= 157);
+        if (!dismissAfterCommand)
+        {
+            TownInfoPanel_Clear();
+            TownInfoPanel_RedrawLowerPanel(townMgr);
+        }
+    }
+
+    const int result = CALL_2(int, __thiscall, hook->GetDefaultFunc(), townMgr, msg);
+    if (dismissAfterCommand && townInfoPanelGeneration == generation &&
+        townMgr->dlg == parent && townInfoPanelParent == parent && data.createdPanel)
+    {
+        TownInfoPanel_Clear();
+        if (result != 2 && townMgr->mgr.isActive && o_WndMgr->dlg_last == parent)
+            TownInfoPanel_RedrawLowerPanel(townMgr);
+    }
+    if (data.createdPanel && townInfoPanelParent == townMgr->dlg)
+    {
+        if (result == 2)
+            TownInfoPanel_Clear();
+        else if (townMgr->mgr.isActive && o_WndMgr->dlg_last == townMgr->dlg)
+        {
+            if (!CALL_1(BOOL, __thiscall, infoPanelVTable[1], data.createdPanel))
+                CALL_4(void, __thiscall, 0x5AA800, data.createdPanel, 1, -65535, 65535);
+        }
+    }
+    return result;
+}
+
+static void __stdcall TownInfoPanel_OnClear(HiHook *hook, _TownMgr_ *townMgr)
+{
+    // Switching town types clears native buildings before constructing the new town.
+    // Our widgets belong to the still-live dialog and must cover those intermediate redraws.
+    if (townInfoPanelParent == townMgr->dlg &&
+        !(townInfoPanelSwitchDepth && townInfoPanelToRemove == townInfoDefPanel.createdPanel))
+        TownInfoPanel_Clear();
+    CALL_1(void, __thiscall, hook->GetDefaultFunc(), townMgr);
+}
+
+static int __stdcall TownInfoPanel_OnSwitch(HiHook *hook, _TownMgr_ *townMgr, char fadeInOut)
+{
+    if (!townInfoPanelSwitchDepth)
+        townInfoPanelToRemove = townInfoPanelParent == townMgr->dlg ? townInfoDefPanel.createdPanel : 0;
+    ++townInfoPanelSwitchDepth;
+    const int result = CALL_2(int, __thiscall, hook->GetDefaultFunc(), townMgr, fadeInOut);
+    --townInfoPanelSwitchDepth;
+    if (!townInfoPanelSwitchDepth)
+    {
+        // Normally OnInfoUpdated removed it before the final native redraw.
+        // Handle a modified switch implementation that skipped that update as well.
+        if (townInfoPanelToRemove && townInfoPanelToRemove == townInfoDefPanel.createdPanel &&
+            townInfoPanelParent == townMgr->dlg)
+        {
+            TownInfoPanel_Clear();
+            if (townMgr->mgr.isActive && o_WndMgr->dlg_last == townMgr->dlg)
+                TownInfoPanel_RedrawLowerPanel(townMgr);
+        }
+        townInfoPanelToRemove = 0;
+    }
+    return result;
 }
 
 _LHF_(AdventureInfoPanel_Type11)
@@ -1316,6 +1530,8 @@ _LHF_(AdventureInfoPanel_Type11)
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 void Dlg_MsgBox(PatcherInstance *_PI)
 {
+    infoPanelVTable[0] = *reinterpret_cast<_ptr_ *>(0x63BB1C); // native resource-panel deleting destructor
+    infoPanelVTable[1] = reinterpret_cast<_ptr_>(InfoPanel_Update);
 
     // новый конструктор диалога MsgBox
     _PI->WriteHiHook(0x4F6C00, SPLICE_, EXTENDED_, FASTCALL_, Y_New_MsgBox_Call);
@@ -1356,6 +1572,10 @@ void Dlg_MsgBox(PatcherInstance *_PI)
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Adventure-map info panel extension: type 11 (EBottomViewType::CUSTOM_MSG_BOX) draws two caller-supplied DEFs.
     _PI->WriteLoHook(0x415D6E, AdventureInfoPanel_Type11);
+    _PI->WriteHiHook(0x5D3640, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_Proc);
+    _PI->WriteHiHook(0x5C74B0, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_OnClear);
+    _PI->WriteHiHook(0x5C6C70, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_OnSwitch);
+    _PI->WriteHiHook(0x5C6AD0, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_OnInfoUpdated);
     RECT &rect = adventureInfoDefPanel.position;
     rect.left = IntAt(0x450F35 + 1);
     rect.top = IntAt(0x450F30 + 1);
