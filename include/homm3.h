@@ -3548,7 +3548,21 @@ inline _byte_ Sound_Play_Wav (const char* name_wav)
 // Менеджер звука (размер неизвестен, пока - для описания методов).
 NOALIGN struct _SoundMgr_
 {
-  _byte_ f0[216]; // +0h
+  _byte_ f0[0x38]; // _Manager_
+  _dword_ mssHandle; // +38h
+  void* digitalDriver; // +3Ch
+  _int_ samplesEnabled; // +40h
+  void* sampleHandles[12]; // +44h, лимит в 0x599D34
+  _byte_ f74[8]; // +74h
+  _int_ sampleCount; // +7Ch
+  _int_ currentTerrainMusic; // +80h
+  _int_ playSounds; // +84h
+  _int_ changeSounds; // +88h
+  _byte_ mp3Playing; // +8Ch
+  _byte_ f8D[3];
+  CRITICAL_SECTION soundCallSection; // +90h
+  CRITICAL_SECTION mp3ChangeSection; // +A8h
+  CRITICAL_SECTION mp3NameChangeSection; // +C0h
   
   // Старт проигрывания звука (возвращения индекса среди проигрываемых звуков).
   inline _dword_ StartSample(_Wav_* Wav)
