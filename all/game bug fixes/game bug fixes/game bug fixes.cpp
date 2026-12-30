@@ -34,12 +34,12 @@ char* BATTLE_DLG_NAME = "battle_dlg.daemon.plugin";
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-_LHF_(HooksInit)
+_LHF_(InitHdModFixes)
 {
     HdMod::HdModFixes(_P, _PI);
 	return EXEC_DEFAULT;
 }
-void HooksInit(Patcher* _P, PatcherInstance* _PI)
+void InstallHooks()
 {
     RK(_P, _PI);
     Ben(_PI);
@@ -58,10 +58,7 @@ void HooksInit(Patcher* _P, PatcherInstance* _PI)
     luck::LuckFixes(_PI);
     MapSize::MapSizeFixes(_PI);
 
-    _PI->WriteLoHook(0x4EEAF2, HooksInit);
-
-
-
+    _PI->WriteLoHook(0x4EEAF2, InitHdModFixes);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -89,7 +86,7 @@ BOOL APIENTRY DllMain( HMODULE hModule, DWORD  ul_reason_for_call, LPVOID lpRese
                 TIPHON = true;
 
             if (_PI)
-                HooksInit(_P, _PI);
+                InstallHooks();
 
         }
     break;

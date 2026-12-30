@@ -613,17 +613,9 @@ static void InstallBattleTransitions()
                       !memcmp(reinterpret_cast<void *>(0x00418CE2), adventureReturn, sizeof(adventureReturn));
     for (DWORD address : threadSites)
         compatible = compatible && ByteAt(address) == 0xE8 && address + 5 + IntAt(address + 1) == 0x0061A56C;
-    if (!compatible)
-    {
-        Era::WriteLog("GBFE", "Battle audio", "Unsupported music worker patches; audio fixes were not installed.");
-        return;
-    }
+    if (!compatible) return;
     transitionWakeEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-    if (!transitionWakeEvent)
-    {
-        Era::WriteLog("GBFE", "Battle audio", "Cannot create music transition event; audio fixes were not installed.");
-        return;
-    }
+    if (!transitionWakeEvent) return;
     PatcherInstance *audio = _P->CreateInstance("game bug fixes extended.battle audio");
     if (!audio)
     {
@@ -666,15 +658,11 @@ static void InstallBattleTransitions()
         audio->UndoAll();
         CloseHandle(transitionWakeEvent);
         transitionWakeEvent = nullptr;
-        Era::WriteLog("GBFE", "Battle audio", "Cannot install all audio hooks; audio fixes were rolled back.");
         return;
     }
     RemoveHdCombatMusicHook();
     Era::RegisterHandler(OnBeforeReplay, "OnBeforeBattleReplay");
     Era::RegisterHandler(OnLeave, "OnGameLeave");
-    Era::WriteLog("GBFE", "Battle audio",
-                  PRESERVE_NON_COMBAT_MUSIC_FADES ? "Installed: preserve music fades outside combat."
-                                                  : "Installed: immediate music transitions everywhere.");
 }
 static void Install(PatcherInstance *pi)
 {
