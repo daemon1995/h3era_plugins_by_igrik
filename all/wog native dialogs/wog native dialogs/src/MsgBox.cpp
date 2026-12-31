@@ -549,6 +549,17 @@ int Y_New_MsgBox_GetNextItem(int way, int currentItem)
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+static void __stdcall TownBonus_MsgBox(HiHook *hook, const char *text, int messageType, int x, int y, int type1,
+                                       int subtype1, int type2, int subtype2, int par, int timeToShow, int type3,
+                                       int subtype3)
+{
+    if (messageType == 1)
+        messageType = EBottomViewType::CUSTOM_MSG_BOX;
+
+    CALL_12(void, __fastcall, hook->GetDefaultFunc(), text, messageType, x, y, type1, subtype1, type2, subtype2, par,
+            timeToShow, type3, subtype3);
+}
+
 void __stdcall Y_New_MsgBox_Call(HiHook *h, const char *Mes, int MType, int PosX, int PosY, int Type1, int SType1,
                                  int Type2, int SType2, int Par, int Time2Show, int Type3, int SType3)
 {
@@ -1536,6 +1547,10 @@ void Dlg_MsgBox(PatcherInstance *_PI)
     // новый конструктор диалога MsgBox
     _PI->WriteHiHook(0x4F6C00, SPLICE_, EXTENDED_, FASTCALL_, Y_New_MsgBox_Call);
 
+    // Town_GiveBonusesForHero (0x5BDCE0)
+    for (const auto address : {0x5BDD8D, 0x5BDE2D, 0x5BDEE2, 0x5BDF97, 0x5BE046, 0x5BE103, 0x5BE1E4})
+        _PI->WriteHiHook(address, CALL_, EXTENDED_, FASTCALL_, TownBonus_MsgBox);
+
     // новый Callback диалога MsgBox
     _PI->WriteHiHook(0x4F1650, SPLICE_, EXTENDED_, THISCALL_, Y_New_MsgBox_Proc);
 
@@ -1576,6 +1591,8 @@ void Dlg_MsgBox(PatcherInstance *_PI)
     _PI->WriteHiHook(0x5C74B0, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_OnClear);
     _PI->WriteHiHook(0x5C6C70, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_OnSwitch);
     _PI->WriteHiHook(0x5C6AD0, SPLICE_, EXTENDED_, THISCALL_, TownInfoPanel_OnInfoUpdated);
+
+
     RECT &rect = adventureInfoDefPanel.position;
     rect.left = IntAt(0x450F35 + 1);
     rect.top = IntAt(0x450F30 + 1);
